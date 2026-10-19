@@ -8,6 +8,7 @@ srs-toolbelt (former yandex-slovari-tetradki)
 - [srs-toolbelt (former yandex-slovari-tetradki)](#srs-toolbelt-former-yandex-slovari-tetradki)
   - [Contents](#contents)
   - [Intro](#intro)
+  - [Installation](#installation)
   - [1. Sync local Anki DB with ankiweb](#1-sync-local-anki-db-with-ankiweb)
   - [2. Print recent hard cards from Anki DB](#2-print-recent-hard-cards-from-anki-db)
   - [3. Convert a list of new English words into Anki flash cards.](#3-convert-a-list-of-new-english-words-into-anki-flash-cards)
@@ -44,6 +45,24 @@ Initially this repo was named `yandex-slovari-tetradki` because that's what
 the code here used to do. Few years later Yandex.Slovari server was shutdown
 and this code got outdated. I slightly adapted it, reworked and now it
 helps me with the following reoccuring tasks.
+
+## Installation
+
+The project uses [uv](https://docs.astral.sh/uv/). Install all `srst-*`
+commands globally:
+
+``` bash
+uv tool install .            # add --force to reinstall after changes
+uv tool install '.[anki]'    # with optional Anki/Qt/Telegram dependencies
+```
+
+Or run from a checkout without installing:
+
+``` bash
+uv sync
+uv run srst-dsl --help
+uv run pytest
+```
 
 ## 1. Sync local Anki DB with ankiweb
 
@@ -111,6 +130,23 @@ cat yatetradki/extract/lingvo-online.ru/history.txt | python -m yatetradki.reade
     > data3/lingvo-online.tsv
 
 ```
+
+### `srst-dsl`: look up words in DSL dictionaries
+
+`srst-dsl` prints articles from DSL (Lingvo/GoldenDict) dictionaries. `-d`
+accepts a `.dsl` file or a directory with `*.dsl` files and can be repeated;
+without `-d` it uses `$SRST_DSL` (`:`-separated). Words come from arguments or
+stdin, one per line.
+
+``` bash
+srst-dsl -d ~/goldendict/nordnorsk -d ~/goldendict/norwegian-dsl hus bjore
+cat words.txt | srst-dsl -d ~/goldendict/norwegian-dsl
+export SRST_DSL=~/goldendict/nordnorsk:~/goldendict/norwegian-dsl
+srst-dsl -f html bjore          # word<TAB>dict<TAB>article as HTML
+srst-dsl --list                 # print all headwords
+```
+
+Indexes are cached in `~/.cache/dsl_index/` on first use.
 
 ## 4. Convert Korean sentences from Google Keep into Anki cards
 
