@@ -9,9 +9,8 @@ import logging
 import pickle
 import fileinput
 from argparse import ArgumentParser
+from html.parser import HTMLParser
 from multiprocessing import Pool
-
-from bs4 import BeautifulSoup
 
 from yatetradki.reader.demangle_dsl import _clean_tags
 
@@ -169,6 +168,32 @@ class DSLIndexer(object):
         return self._index.get(word)
 
 
+def _index_path(filename):
+    return join(expanduser('~/.cache/dsl_index/'), basename(filename) + '.index')
+
+
+class _TextExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ('div', 'br'):
+            self.parts.append('\n')
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def _html_text(article, newlines=False):
+    parser = _TextExtractor()
+    parser.feed(article)
+    parser.close()
+    if newlines:
+        return ''.join(parser.parts)
+    return ''.join(p for p in parser.parts if p != '\n')
+
+
 class DSLLookuper(object):
     def __init__(self, filename, dsl_raw_reader=None, dsl_indexer=None):
         self._filename = filename
@@ -179,9 +204,7 @@ class DSLLookuper(object):
 
         self._dsl_indexer = dsl_indexer
         if self._dsl_indexer is None:
-            index_path = expanduser(expandvars('~/.cache/dsl_index/'))
-            index_path = join(index_path, basename(filename) + '.index')
-            self._dsl_indexer = DSLIndexer(index_path, self._dsl_raw_reader)
+            self._dsl_indexer = DSLIndexer(_index_path(filename), self._dsl_raw_reader)
 
         self._dsl_raw_reader.seek(0)
 
@@ -211,11 +234,11 @@ class DSLLookuper(object):
 
 def check_reference(dsl_lookuper, word, article, depth):
     # Special case for articles in En-En-Longman_DOCE5.dsl
-    text = BeautifulSoup(article, 'html.parser').text
+    text = _html_text(article)
     if text.startswith(STR_SEE_MAIN_ENTRY):
         referenced_word = text[len(STR_SEE_MAIN_ENTRY):].strip()
         logging.info('Detected reference from "%s" to "%s" (LongmanDOCE5)', word, referenced_word)
-        return lookup_word(dsl_lookuper, referenced_word, depth)
+        return lookup_word(dsl_lookuper, referenced_word, depth, with_examples=False)
 
     # Special case for CambridgeAdvancedLearners
     main_entry_start = article.find(STR_MAIN_ENTRY)
@@ -226,7 +249,7 @@ def check_reference(dsl_lookuper, word, article, depth):
             referenced_word = match.group(1)
             if referenced_word != word:
                 logging.info('Detected reference from "%s" to "%s" (CambridgeAdvancedLearners)', word, referenced_word)
-                more_article, more_examples = lookup_word(dsl_lookuper, referenced_word, depth)
+                more_article, more_examples = lookup_word(dsl_lookuper, referenced_word, depth, with_examples=False)
                 return article + more_article, more_examples
 
     # Special case for LingvoUniversal
@@ -238,7 +261,7 @@ def check_reference(dsl_lookuper, word, article, depth):
                 logging.warning('Self reference from "%s" to "%s", skipping (LingvoUniversal)', word, referenced_word)
             else:
                 logging.info('Detected reference from "%s" to "%s" (LingvoUniversal)', word, referenced_word)
-                return lookup_word(dsl_lookuper, referenced_word, depth)
+                return lookup_word(dsl_lookuper, referenced_word, depth, with_examples=False)
 
     # Special case for En-En_American_Heritage_Dictionary.dsl
     match = RE_SEE_OTHER.search(text)
@@ -246,7 +269,7 @@ def check_reference(dsl_lookuper, word, article, depth):
         referenced_word = match.group(1)
         if referenced_word != word:
             logging.info('Detected reference from "%s" to "%s" (AmericanHeritageDictionary)', word, referenced_word)
-            return lookup_word(dsl_lookuper, referenced_word, depth)
+            return lookup_word(dsl_lookuper, referenced_word, depth, with_examples=False)
 
     return article, None
 
@@ -271,6 +294,7 @@ def strip_dots(text):
 
 def extract_examples(article):
     result = []
+    from bs4 import BeautifulSoup
     soup = BeautifulSoup(article, 'html.parser')
     for tag in ('div', 'span'):
         for element in soup.find_all(tag, class_='sec ex'):
@@ -281,7 +305,7 @@ def extract_examples(article):
     return result
 
 
-def lookup_word(dsl_lookuper, word, depth):
+def lookup_word(dsl_lookuper, word, depth, with_examples=True):
     if depth == 0:
         logging.info('Exceeded recusion limit for word "%s"', word)
         return None, None
@@ -297,7 +321,7 @@ def lookup_word(dsl_lookuper, word, depth):
 
     # print('----------------', file=stderr)
     examples = None
-    if article is not None:
+    if with_examples and article is not None:
         examples = extract_examples(article)
     # print('EXAMPLES', examples, file=stderr)
 
@@ -320,6 +344,12 @@ def _ensure_indexes_present(dsl_filenames):
     """
     with Pool(processes=None) as pool:
         pool.map(_init_index, dsl_filenames)
+
+
+def _ensure_missing_indexes(dsl_filenames):
+    missing = [f for f in dsl_filenames if not exists(_index_path(f))]
+    if len(missing) > 1:
+        _ensure_indexes_present(missing)
 
 
 def _uniq_at(current_chunk, all_words):
@@ -379,10 +409,7 @@ def _expand_dsls(paths):
 
 
 def _article_to_text(article):
-    soup = BeautifulSoup(article, 'html.parser')
-    for tag in soup.find_all(['div', 'br']):
-        tag.insert_before('\n')
-    lines = [line.strip() for line in soup.get_text().splitlines()]
+    lines = [line.strip() for line in _html_text(article, newlines=True).splitlines()]
     return '\n'.join(line for line in lines if line)
 
 
@@ -431,13 +458,13 @@ def cli():
         words = args.words or [line.strip() for line in sys.stdin]
         words = [word for word in words if word]
 
-        _ensure_indexes_present(dsls)
+        _ensure_missing_indexes(dsls)
         lookupers = [DSLLookuper(dsl) for dsl in dsls]
         missing = 0
         for word in words:
             found = False
             for lookuper in lookupers:
-                article, _examples = lookup_word(lookuper, word, depth=5)
+                article, _examples = lookup_word(lookuper, word, depth=5, with_examples=False)
                 if article is None:
                     continue
                 found = True
