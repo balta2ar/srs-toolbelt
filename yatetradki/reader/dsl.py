@@ -1,8 +1,10 @@
 #import codecs
 #import io
-from os import makedirs
-from os.path import exists, basename, dirname, join, expanduser, expandvars
+from os import makedirs, environ, pathsep
+from os.path import exists, basename, dirname, join, expanduser, expandvars, isdir, splitext
+from glob import glob
 import re
+import sys
 import logging
 import pickle
 import fileinput
@@ -15,7 +17,6 @@ from yatetradki.reader.demangle_dsl import _clean_tags
 
 
 FORMAT = '%(asctime)-15s %(levelname)s %(message)s'
-logging.basicConfig(format=FORMAT, level=logging.DEBUG)
 
 SHORT_ARTICLE_LENGTH = 60
 RE_SHORT_REFERENCE = re.compile(r'= (\w+)')
@@ -272,7 +273,7 @@ def extract_examples(article):
     result = []
     soup = BeautifulSoup(article, 'html.parser')
     for tag in ('div', 'span'):
-        for element in soup.findAll(tag, class_='sec ex'):
+        for element in soup.find_all(tag, class_='sec ex'):
             text = strip_russian_translation(element.text.strip())
             text = strip_dots(text)
             if text:
@@ -366,7 +367,98 @@ def lookup(dsls, words):
     return ''.join(result)
 
 
+def _expand_dsls(paths):
+    result = []
+    for path in paths:
+        path = expanduser(expandvars(path))
+        if isdir(path):
+            result.extend(sorted(glob(join(path, '*.dsl'))))
+        else:
+            result.append(path)
+    return result
+
+
+def _article_to_text(article):
+    soup = BeautifulSoup(article, 'html.parser')
+    for tag in soup.find_all(['div', 'br']):
+        tag.insert_before('\n')
+    lines = [line.strip() for line in soup.get_text().splitlines()]
+    return '\n'.join(line for line in lines if line)
+
+
+def _list_headwords(dsl):
+    reader = DSLRawReader(dsl)
+    reader.read_header()
+    while True:
+        word, _article = reader.get_next_word(convert=False)
+        if word is None:
+            break
+        if word:
+            yield word
+
+
+def cli():
+    parser = ArgumentParser(
+        prog='srst-dsl',
+        description='Look up words in DSL dictionaries. Words are taken from '
+                    'arguments or, if none given, from stdin (one per line).')
+    parser.add_argument('words', nargs='*', help='words to look up')
+    parser.add_argument('-d', '--dsl', action='append', default=[],
+                        help='DSL file or directory with *.dsl files (repeatable). '
+                             'Default: $SRST_DSL (%s-separated)' % pathsep)
+    parser.add_argument('-f', '--format', choices=('text', 'html'), default='text',
+                        help='output format (default: text)')
+    parser.add_argument('-l', '--list', action='store_true',
+                        help='list all headwords of the dictionaries')
+    parser.add_argument('-v', '--verbose', action='store_true', help='show logs')
+    args = parser.parse_args()
+
+    logging.basicConfig(format=FORMAT,
+                        level=logging.INFO if args.verbose else logging.WARNING)
+
+    paths = args.dsl or [p for p in environ.get('SRST_DSL', '').split(pathsep) if p]
+    dsls = _expand_dsls(paths)
+    if not dsls:
+        parser.error('no DSL dictionaries given (use --dsl or $SRST_DSL)')
+
+    try:
+        if args.list:
+            for dsl in dsls:
+                for word in _list_headwords(dsl):
+                    print(word)
+            return
+
+        words = args.words or [line.strip() for line in sys.stdin]
+        words = [word for word in words if word]
+
+        _ensure_indexes_present(dsls)
+        lookupers = [DSLLookuper(dsl) for dsl in dsls]
+        missing = 0
+        for word in words:
+            found = False
+            for lookuper in lookupers:
+                article, _examples = lookup_word(lookuper, word, depth=5)
+                if article is None:
+                    continue
+                found = True
+                name = splitext(basename(lookuper._filename))[0]
+                if args.format == 'html':
+                    print('%s\t%s\t%s' % (word, name, article))
+                else:
+                    print('== %s [%s] ==' % (word, name))
+                    print(_article_to_text(article))
+                    print()
+            if not found:
+                missing += 1
+                print('Not found: %s' % word, file=sys.stderr)
+    except BrokenPipeError:
+        sys.stderr.close()
+        return 0
+    return 1 if missing and missing == len(words) else 0
+
+
 def main():
+    logging.basicConfig(format=FORMAT, level=logging.DEBUG)
     parser = ArgumentParser('Extract word articles from a DSL file')
     parser.add_argument('--dsl', dest='dsl', type=str, action='append',
                         help='path to a dsl dictionary file')

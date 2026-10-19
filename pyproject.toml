@@ -1,0 +1,81 @@
+[project]
+name = "srs-toolbelt"
+version = "0.0.1"
+description = "Toolkit to power up your language learning using Spaced Repetition tools"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Yuri Bochkarev", email = "baltazar.bz@gmail.com" }]
+dependencies = [
+    "beautifulsoup4>=4.8.2",
+    "boto3>=1.39.4",
+    "requests>=2.32.4",
+    "urllib3>=2.5.0",
+    "azure-cognitiveservices-speech>=1.44.0",
+    "pydub>=0.25.1",
+    "rich>=14.0.0",
+    "unidecode>=1.4.0",
+    "pyaudio>=0.2.14",
+]
+
+[project.optional-dependencies]
+anki = [
+    "anki",
+    "aqt",
+    "PyQt5",
+    "PyQtWebEngine",
+    "telethon",
+    "python-telegram==0.18.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/balta2ar/srs-toolbelt"
+
+[project.scripts]
+srst-dsl = "yatetradki.reader.dsl:cli"
+srst-load-from-csv = "yatetradki.tools.load_from_csv:main"
+srst-anki-sync-anki-connect = "yatetradki.tools.anki_sync_anki_connect:main"
+srst-anki-sync = "yatetradki.tools.anki_sync_web:main"
+srst-parse-url-query = "yatetradki.tools.parse_url_query:main"
+srst-anki-sync-notion = "yatetradki.tools.anki_notion:main"
+srst-add-audio = "yatetradki.tools.add_audio:main"
+srst-ordbok = "yatetradki.uitools.ordbok.ordbok:main"
+srst-dehyphen = "yatetradki.uitools.dehyphen.dehyphen:main"
+srst-sayit = "yatetradki.uitools.sayit.sayit:main"
+srst-textmarksman = "yatetradki.uitools.textmarksman.textmarksman:main"
+srst-textmarkswoman = "yatetradki.uitools.textmarksman.textmarkswoman:main"
+srst-recent = "yatetradki.tools.recent:main"
+generate-digraph = "yatetradki.uitools.mindmap.digraph:main"
+generate-mindmap = "yatetradki.uitools.mindmap.mindmap:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["yatetradki"]
+exclude = [
+    "**/build",
+    "**/node_modules",
+    "**/.venv",
+    "**/.git",
+    "**/*.egg-info",
+    "**/*.session",
+    "**/*.mdb",
+    "yatetradki/uitools/harken-thirdparty",
+    "yatetradki/uitools/harken/milli_index",
+    "yatetradki/uitools/index/norsk",
+    "yatetradki/uitools/harken/harken/h",
+    "yatetradki/uitools/harken/media",
+    "yatetradki/uitools/index/static/corner",
+]
+
+[tool.hatch.build.targets.wheel.shared-scripts]
+"yatetradki/scripts/srst-sync-new-words.sh" = "srst-sync-new-words.sh"
+"yatetradki/scripts/srst-show-browser-history.sh" = "srst-show-browser-history.sh"
+"yatetradki/scripts/srst-get-words-from-browser-history.sh" = "srst-get-words-from-browser-history.sh"
+"yatetradki/scripts/srst-dsl-english.sh" = "srst-dsl-english.sh"
+"yatetradki/scripts/srst-dsl-norwegian.sh" = "srst-dsl-norwegian.sh"

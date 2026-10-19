@@ -81,11 +81,11 @@ class FlawlessDSLParser(object):
     """
 
     def __init__(self, tags=frozenset({
-        ('m', '\d'),
+        ('m', r'\d'),
         '*',
         'ex',
         'i',
-        ('c', '(?: \w+)?'),
+        ('c', r'(?: \w+)?'),
         'p',
         "'",
         'b',
@@ -95,7 +95,7 @@ class FlawlessDSLParser(object):
         'ref',
         'url',
     })):
-        """
+        r"""
         :type tags: set[str | tuple[str]] | frozenset[str | tuple[str]]
         :param tags: set (or any other iterable) of tags where each tag is a
                      string or two-tuple.  if string, it is tag name without
@@ -239,7 +239,7 @@ class FlawlessDSLParser(object):
 
 
     def put_brackets_away(self, line):
-        """put away \[, \] and brackets that does not belong to any of given tags.
+        r"""put away \[, \] and brackets that does not belong to any of given tags.
 
         :rtype: str
         """

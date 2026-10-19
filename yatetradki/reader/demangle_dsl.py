@@ -69,7 +69,7 @@ def unescape(text):
             except KeyError:
                 pass
         return text # leave as is
-    return re.sub("&#?\w+;", fixup, text)
+    return re.sub(r"&#?\w+;", fixup, text)
 # }}}
 
 def make_a_href(s):
@@ -183,7 +183,7 @@ def _clean_tags(line, audio):
     line = apply_shortcuts(line)
 
     # paragraph, part two: if any not shourcuted [m] left?
-    line = re_m.sub('<div style="margin-left:\g<1>em">\g<2></div>', line)
+    line = re_m.sub(r'<div style="margin-left:\g<1>em">\g<2></div>', line)
 
     # text formats
 
@@ -196,7 +196,7 @@ def _clean_tags(line, audio):
 
     # color
     line = line.replace('[c]', '<span style="color:green">')
-    line = re_c_open_color.sub('<span style="color:\g<1>">', line)
+    line = re_c_open_color.sub(r'<span style="color:\g<1>">', line)
     line = line.replace('[/c]', '</span>')
 
     # example zone
@@ -217,7 +217,7 @@ def _clean_tags(line, audio):
 
     # sound file
     if audio:
-        sound_tag = '<object type="audio/x-wav" data="\g<1>\g<2>" width="40" height="40">' \
+        sound_tag = r'<object type="audio/x-wav" data="\g<1>\g<2>" width="40" height="40">' \
                     '<param name="autoplay" value="false" />' \
                     '</object>'
     else:
@@ -226,7 +226,7 @@ def _clean_tags(line, audio):
 
     # image file
     line = re_img.sub(
-        '<img align="top" src="\g<1>\g<2>" alt="\g<1>\g<2>" />',
+        r'<img align="top" src="\g<1>\g<2>" alt="\g<1>\g<2>" />',
         line,
     )
 
@@ -279,8 +279,8 @@ def read(glos, fname, **options):
 
             # some ill formated source may have tags spanned into multiple lines
             # try to match opening and closing tags
-            tags_open  = re.findall('(?<!\\\\)\[(c |[cuib]\])', line)
-            tags_close = re.findall('\[/[cuib]\]', line)
+            tags_open  = re.findall(r'(?<!\\)\[(c |[cuib]\])', line)
+            tags_close = re.findall(r'\[/[cuib]\]', line)
             if len(tags_open) != len(tags_close):
                 unfinished_line = line
                 continue
