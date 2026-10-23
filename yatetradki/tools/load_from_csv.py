@@ -10,6 +10,8 @@ import io
 from os import getcwd
 from os import getenv
 from os.path import join
+from shutil import which
+from subprocess import run
 import sys
 
 #sys.path.insert(0, '/usr/share/anki')
@@ -19,8 +21,14 @@ from yatetradki.tools.anki_backend import sync_open_collection
 from yatetradki.tools.log import get_logger
 from yatetradki.tools.pronunciation import Pronunciation
 from yatetradki.utils import cleanup_query
+from yatetradki.utils import html_to_text
+from yatetradki.utils import mute_networking_logging
 
 _logger = get_logger('load_from_csv')
+
+NOTIFY_HEAD = 3
+NOTIFY_TAIL = 3
+NOTIFY_LINE_LIMIT = 100
 
 
 #COLLECTION = '/home/bz/Documents/Anki/bz/collection.anki2'
@@ -30,6 +38,24 @@ def web_sync(col):
     sync_open_collection(col)
 
 def escape(s): return s.replace('"', '\\"')
+
+def shorten(s, limit=NOTIFY_LINE_LIMIT):
+    s = html_to_text(s).strip()
+    return s if len(s) <= limit else s[:limit] + '...'
+
+def format_added(deck, added):
+    lines = [shorten(w) for w in added]
+    if len(lines) > NOTIFY_HEAD + NOTIFY_TAIL:
+        lines = lines[:NOTIFY_HEAD] + ['...'] + lines[-NOTIFY_TAIL:]
+    return 'Deck: {0}\nAdded words ({1}):\n{2}'.format(
+        deck, len(added), '\n'.join(lines))
+
+def notify(message):
+    if which('telegram-notify') is None:
+        _logger.warning('telegram-notify is not installed, skipping notification')
+        return
+    mute_networking_logging()
+    run(['telegram-notify', message])
 
 def load_from_csv(args):
     cwd = getcwd()
@@ -44,6 +70,7 @@ def load_from_csv(args):
 
     header = '\t'.join(args.fields)
     query_template = 'deck:"%s" note:"%s" word:"%s"'
+    added = []
     for line in io.open(join(cwd, args.csv), encoding='utf8'):
         line = line.strip('\r\n')
         word, example, meaning, summary = line.split('\t')
@@ -89,6 +116,7 @@ def load_from_csv(args):
             _logger.info('Updated: %s', word)
         else:
             col.addNote(note)
+            added.append(word)
             _logger.info('Added: %s', word)
 
         # note.flush()
@@ -96,6 +124,9 @@ def load_from_csv(args):
 
     if args.sync:
         web_sync(col)
+
+    if added:
+        notify(format_added(args.deck, added))
 
 
 def main():
