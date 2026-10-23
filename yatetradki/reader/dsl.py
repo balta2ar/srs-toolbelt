@@ -1,5 +1,6 @@
-#import codecs
-#import io
+import codecs
+import gzip
+import io
 from os import makedirs, environ, pathsep
 from os.path import exists, basename, dirname, join, expanduser, expandvars, isdir, splitext
 from glob import glob
@@ -29,13 +30,35 @@ EXAMPLES_PER_DICT = 3
 MAX_ARTICLE_LEN = 100000
 
 
+def _detect_encoding(head, default):
+    if head.startswith(codecs.BOM_UTF8):
+        return 'utf-8-sig'
+    if head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return 'utf-16'
+    if len(head) >= 2 and head[1] == 0:
+        return 'utf-16-le'
+    if len(head) >= 2 and head[0] == 0:
+        return 'utf-16-be'
+    if head:
+        return 'utf-8'
+    return default
+
+
 class DSLRawReader(object):
     def __init__(self, filename, encoding='utf-16',
                  article_header='<meta charset="utf-8">'):
         self._filename = filename
         self._article_header = [article_header]
 
-        self._file = open(filename, 'r', encoding=encoding)
+        if filename.endswith('.dz'):
+            with gzip.open(filename, 'rb') as f:
+                data = f.read()
+            self._file = io.StringIO(data.decode(_detect_encoding(data[:4], encoding)),
+                                     newline=None)
+        else:
+            with open(filename, 'rb') as f:
+                encoding = _detect_encoding(f.read(4), encoding)
+            self._file = open(filename, 'r', encoding=encoding)
         self._file.seek(0)
 
     def __repr__(self):
@@ -402,7 +425,7 @@ def _expand_dsls(paths):
     for path in paths:
         path = expanduser(expandvars(path))
         if isdir(path):
-            result.extend(sorted(glob(join(path, '*.dsl'))))
+            result.extend(sorted(glob(join(path, '*.dsl')) + glob(join(path, '*.dsl.dz'))))
         else:
             result.append(path)
     return result
@@ -411,6 +434,86 @@ def _expand_dsls(paths):
 def _article_to_text(article):
     lines = [line.strip() for line in _html_text(article, newlines=True).splitlines()]
     return '\n'.join(line for line in lines if line)
+
+
+ANSI_COLORS = {
+    'black': 30, 'red': 31, 'darkred': 31, 'crimson': 31, 'brown': 33,
+    'green': 32, 'darkgreen': 32, 'olive': 33, 'yellow': 33, 'orange': 33,
+    'blue': 34, 'navy': 34, 'darkblue': 34, 'steelblue': 36,
+    'magenta': 35, 'purple': 35, 'violet': 35,
+    'cyan': 36, 'teal': 36, 'gray': 90, 'grey': 90, 'darkgray': 90,
+    'white': 37,
+}
+RE_STYLE_COLOR = re.compile(r'(?:^|;)\s*color\s*:\s*([\w#]+)')
+RE_STYLE_INDENT = re.compile(r'margin-left\s*:\s*(\d+)')
+
+
+class _AnsiRenderer(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.lines = []
+        self.line = []
+        self.indent = 0
+        self.stack = []
+
+    def _codes(self, tag, attrs):
+        attrs = dict(attrs)
+        codes = []
+        if tag == 'b':
+            codes.append('1')
+        elif tag == 'i':
+            codes.append('3')
+        elif tag == 'u':
+            codes.append('4')
+        color = attrs.get('color')
+        match = RE_STYLE_COLOR.search(attrs.get('style') or '')
+        if match:
+            color = match.group(1)
+        if color and color.lower() in ANSI_COLORS:
+            codes.append(str(ANSI_COLORS[color.lower()]))
+        return codes
+
+    def _sgr(self):
+        codes = [c for _tag, cs in self.stack for c in cs]
+        return '\033[0m' + ('\033[%sm' % ';'.join(codes) if codes else '')
+
+    def _flush(self):
+        text = ''.join(self.line).strip()
+        if text.replace('\033[0m', ''):
+            self.lines.append('  ' * self.indent + text + '\033[0m')
+        self.line = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ('div', 'br'):
+            self._flush()
+            if tag == 'br':
+                return
+            match = RE_STYLE_INDENT.search(dict(attrs).get('style') or '')
+            self.indent = int(match.group(1)) if match else 0
+        if tag in ('meta', 'img', 'hr', 'br'):
+            return
+        self.stack.append((tag, self._codes(tag, attrs)))
+        self.line.append(self._sgr())
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                del self.stack[i:]
+                break
+        self.line.append(self._sgr())
+        if tag == 'div':
+            self._flush()
+
+    def handle_data(self, data):
+        self.line.append(data)
+
+
+def _article_to_ansi(article):
+    renderer = _AnsiRenderer()
+    renderer.feed(article)
+    renderer.close()
+    renderer._flush()
+    return '\n'.join(renderer.lines)
 
 
 def _list_headwords(dsl):
@@ -431,10 +534,12 @@ def cli():
                     'arguments or, if none given, from stdin (one per line).')
     parser.add_argument('words', nargs='*', help='words to look up')
     parser.add_argument('-d', '--dsl', action='append', default=[],
-                        help='DSL file or directory with *.dsl files (repeatable). '
+                        help='DSL file or directory with *.dsl or *.dsl.dz files (repeatable). '
                              'Default: $SRST_DSL (%s-separated)' % pathsep)
     parser.add_argument('-f', '--format', choices=('text', 'html'), default='text',
                         help='output format (default: text)')
+    parser.add_argument('--color', choices=('auto', 'always', 'never'), default='auto',
+                        help='colorize text output (default: auto, if stdout is a tty)')
     parser.add_argument('-l', '--list', action='store_true',
                         help='list all headwords of the dictionaries')
     parser.add_argument('-v', '--verbose', action='store_true', help='show logs')
@@ -460,6 +565,8 @@ def cli():
 
         _ensure_missing_indexes(dsls)
         lookupers = [DSLLookuper(dsl) for dsl in dsls]
+        color = args.color == 'always' or (args.color == 'auto' and sys.stdout.isatty()
+                                           and not environ.get('NO_COLOR'))
         missing = 0
         for word in words:
             found = False
@@ -471,8 +578,11 @@ def cli():
                 name = splitext(basename(lookuper._filename))[0]
                 if args.format == 'html':
                     print('%s\t%s\t%s' % (word, name, article))
+                elif color:
+                    print('\033[1;33m== %s [%s] ==\033[0m' % (word, name))
+                    print(_article_to_ansi(article))
+                    print()
                 else:
-                    print('== %s [%s] ==' % (word, name))
                     print(_article_to_text(article))
                     print()
             if not found:

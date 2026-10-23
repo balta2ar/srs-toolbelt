@@ -134,7 +134,7 @@ cat yatetradki/extract/lingvo-online.ru/history.txt | python -m yatetradki.reade
 ### `srst-dsl`: look up words in DSL dictionaries
 
 `srst-dsl` prints articles from DSL (Lingvo/GoldenDict) dictionaries. `-d`
-accepts a `.dsl` file or a directory with `*.dsl` files and can be repeated;
+accepts a `.dsl`/`.dsl.dz` file or a directory with `*.dsl`/`*.dsl.dz` files and can be repeated;
 without `-d` it uses `$SRST_DSL` (`:`-separated). Words come from arguments or
 stdin, one per line.
 
@@ -144,6 +144,7 @@ cat words.txt | srst-dsl -d ~/goldendict/norwegian-dsl
 export SRST_DSL=~/goldendict/nordnorsk:~/goldendict/norwegian-dsl
 srst-dsl -f html bjore          # word<TAB>dict<TAB>article as HTML
 srst-dsl --list                 # print all headwords
+srst-dsl --color always hus | less -R   # colors (default: auto, only on a tty)
 ```
 
 Indexes are cached in `~/.cache/dsl_index/` on first use.
