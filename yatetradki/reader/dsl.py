@@ -2,7 +2,7 @@ import codecs
 import gzip
 import io
 from os import makedirs, environ, pathsep
-from os.path import exists, basename, dirname, join, expanduser, expandvars, isdir, splitext
+from os.path import exists, getmtime, basename, dirname, join, expanduser, expandvars, isdir, splitext
 from glob import glob
 import re
 import sys
@@ -152,7 +152,7 @@ class DSLIndexer(object):
 
         self._index = dict()
 
-        if exists(filename):
+        if _index_fresh(filename, dsl_raw_reader.filename):
             with open(filename, 'rb') as index_file:
                 self._index = pickle.load(index_file)
             return
@@ -193,6 +193,10 @@ class DSLIndexer(object):
 
 def _index_path(filename):
     return join(expanduser('~/.cache/dsl_index/'), basename(filename) + '.index')
+
+
+def _index_fresh(index_filename, dsl_filename):
+    return exists(index_filename) and getmtime(index_filename) >= getmtime(dsl_filename)
 
 
 class _TextExtractor(HTMLParser):
@@ -236,9 +240,11 @@ class DSLLookuper(object):
 
     def _find_word(self, word):
         while True:
-            current_word, article = self._dsl_raw_reader.get_next_word()
+            pos = self._dsl_raw_reader.tell()
+            current_word, article = self._dsl_raw_reader.get_next_word(convert=False)
             if word == current_word:
-                return article
+                self._dsl_raw_reader.seek(pos)
+                return self._dsl_raw_reader.get_next_word()[1]
             elif current_word is None:
                 logging.info('Could not find word "%s"', word)
                 return None
@@ -370,7 +376,7 @@ def _ensure_indexes_present(dsl_filenames):
 
 
 def _ensure_missing_indexes(dsl_filenames):
-    missing = [f for f in dsl_filenames if not exists(_index_path(f))]
+    missing = [f for f in dsl_filenames if not _index_fresh(_index_path(f), f)]
     if len(missing) > 1:
         _ensure_indexes_present(missing)
 
