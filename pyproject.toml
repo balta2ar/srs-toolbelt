@@ -16,10 +16,6 @@ dependencies = [
     "rich>=14.0.0",
     "unidecode>=1.4.0",
     "pyaudio>=0.2.14",
-]
-
-[project.optional-dependencies]
-anki = [
     "anki",
     "aqt",
     "PyQt5",

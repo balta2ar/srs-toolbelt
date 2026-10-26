@@ -53,7 +53,6 @@ commands globally:
 
 ``` bash
 uv tool install .            # add --force to reinstall after changes
-uv tool install '.[anki]'    # with optional Anki/Qt/Telegram dependencies
 ```
 
 Or run from a checkout without installing:
