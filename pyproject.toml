@@ -13,6 +13,7 @@ dependencies = [
     "urllib3>=2.5.0",
     "azure-cognitiveservices-speech>=1.44.0",
     "pydub>=0.25.1",
+    "audioop-lts>=0.2.1; python_version >= '3.13'",
     "rich>=14.0.0",
     "unidecode>=1.4.0",
     "pyaudio>=0.2.14",
