@@ -426,12 +426,14 @@ def lookup(dsls, words):
     return ''.join(result)
 
 
-def _expand_dsls(paths):
+def _expand_dsls(paths, recursive=False):
     result = []
     for path in paths:
         path = expanduser(expandvars(path))
         if isdir(path):
-            result.extend(sorted(glob(join(path, '*.dsl')) + glob(join(path, '*.dsl.dz'))))
+            base = join(path, '**') if recursive else path
+            result.extend(sorted(glob(join(base, '*.dsl'), recursive=recursive)
+                                 + glob(join(base, '*.dsl.dz'), recursive=recursive)))
         else:
             result.append(path)
     return result
@@ -542,6 +544,8 @@ def cli():
     parser.add_argument('-d', '--dsl', action='append', default=[],
                         help='DSL file or directory with *.dsl or *.dsl.dz files (repeatable). '
                              'Default: $SRST_DSL (%s-separated)' % pathsep)
+    parser.add_argument('-r', '--recursive', action='store_true',
+                        help='search directories recursively for dictionaries')
     parser.add_argument('-f', '--format', choices=('text', 'html'), default='text',
                         help='output format (default: text)')
     parser.add_argument('--color', choices=('auto', 'always', 'never'), default='auto',
@@ -555,7 +559,7 @@ def cli():
                         level=logging.INFO if args.verbose else logging.WARNING)
 
     paths = args.dsl or [p for p in environ.get('SRST_DSL', '').split(pathsep) if p]
-    dsls = _expand_dsls(paths)
+    dsls = _expand_dsls(paths, args.recursive)
     if not dsls:
         parser.error('no DSL dictionaries given (use --dsl or $SRST_DSL)')
 

@@ -1,9 +1,10 @@
 from unittest import TestCase
-from os.path import join
+from os import makedirs
+from os.path import join, dirname
 from tempfile import TemporaryDirectory
 
 from yatetradki.reader.dsl import DSLRawReader, DSLIndexer, DSLLookuper
-from yatetradki.reader.dsl import _uniq_at
+from yatetradki.reader.dsl import _uniq_at, _expand_dsls
 
 
 HEADER = '''#NAME   "Test"
@@ -283,3 +284,13 @@ class TestUtils:
         all_words = ['a', 'b', 'c']
         current_chunk = ['b', 'c', 'd']
         assert ['d'] == _uniq_at(current_chunk, all_words)
+
+
+def test_expand_dsls_recursive():
+    with TemporaryDirectory() as root:
+        for name in ['a.dsl', 'sub/b.dsl.dz', 'sub/deep/c.dsl', 'sub/notes.txt']:
+            makedirs(dirname(join(root, name)), exist_ok=True)
+            spit('', join(root, name))
+        assert _expand_dsls([root]) == [join(root, 'a.dsl')]
+        assert _expand_dsls([root], recursive=True) == [
+            join(root, n) for n in ['a.dsl', 'sub/b.dsl.dz', 'sub/deep/c.dsl']]
