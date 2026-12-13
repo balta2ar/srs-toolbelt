@@ -1,10 +1,14 @@
+import gzip
+import io
+import struct
+import zlib
 from unittest import TestCase
 from os import makedirs
 from os.path import join, dirname
 from tempfile import TemporaryDirectory
 
 from yatetradki.reader.dsl import DSLRawReader, DSLIndexer, DSLLookuper
-from yatetradki.reader.dsl import _uniq_at, _expand_dsls
+from yatetradki.reader.dsl import _uniq_at, _expand_dsls, DictzipFile, GZIP_FEXTRA
 
 
 HEADER = '''#NAME   "Test"
@@ -294,3 +298,60 @@ def test_expand_dsls_recursive():
         assert _expand_dsls([root]) == [join(root, 'a.dsl')]
         assert _expand_dsls([root], recursive=True) == [
             join(root, n) for n in ['a.dsl', 'sub/b.dsl.dz', 'sub/deep/c.dsl']]
+
+
+def write_dictzip(data, filename, chunk_len):
+    compressor = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    chunks = [compressor.compress(data[i:i + chunk_len]) + compressor.flush(zlib.Z_FULL_FLUSH)
+              for i in range(0, len(data), chunk_len)]
+    chunks[-1] += compressor.flush()
+    field = struct.pack('<HHH', 1, chunk_len, len(chunks)) + struct.pack('<%dH' % len(chunks), *map(len, chunks))
+    extra = b'RA' + struct.pack('<H', len(field)) + field
+    with open(filename, 'wb') as f:
+        f.write(b'\x1f\x8b\x08' + bytes([GZIP_FEXTRA]) + bytes(4) + b'\x00\x03'
+                + struct.pack('<H', len(extra)) + extra)
+        f.write(b''.join(chunks))
+        f.write(struct.pack('<II', zlib.crc32(data), len(data)))
+
+
+DZ_CONTENTS = HEADER + '''
+krønsk
+\tstolt, kry
+word2
+word21
+\tarticle2 æøå
+\tmore2
+'''
+
+
+def test_dictzip_random_access():
+    data = DZ_CONTENTS.encode('utf-16')
+    with TemporaryDirectory() as root:
+        path = join(root, 'd.dsl.dz')
+        write_dictzip(data, path, chunk_len=16)
+        assert gzip.decompress(open(path, 'rb').read()) == data
+        f = io.BufferedReader(DictzipFile(path))
+        assert f.read() == data
+        for offset in [0, 15, 16, 17, len(data) - 3]:
+            f.seek(offset)
+            assert f.read(20) == data[offset:offset + 20]
+
+
+def test_dz_lookup_matches_plain():
+    data = DZ_CONTENTS.encode('utf-16')
+    with TemporaryDirectory() as root:
+        plain = join(root, 'plain.dsl')
+        spit(DZ_CONTENTS, plain, encoding='utf-16')
+        write_dictzip(data, join(root, 'dictzip.dsl.dz'), chunk_len=16)
+        with gzip.open(join(root, 'gzip.dsl.dz'), 'wb') as f:
+            f.write(data)
+        lookupers = []
+        for name in ['plain.dsl', 'dictzip.dsl.dz', 'gzip.dsl.dz']:
+            reader = DSLRawReader(join(root, name))
+            indexer = DSLIndexer(join(root, name + '.index'), reader)
+            lookupers.append(DSLLookuper(join(root, name), reader, indexer))
+        for word in ['krønsk', 'word2', 'word21', 'missing']:
+            assert len({lookuper.lookup(word) for lookuper in lookupers}) == 1
+        assert 'stolt, kry' in lookupers[1].lookup('krønsk')
+        assert 'article2 æøå' in lookupers[1].lookup('word21')
+        assert lookupers[1].lookup('missing') is None

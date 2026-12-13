@@ -5,6 +5,8 @@ from os import makedirs, environ, pathsep
 from os.path import exists, getmtime, basename, dirname, join, expanduser, expandvars, isdir, splitext
 from glob import glob
 import re
+import struct
+import zlib
 import sys
 import logging
 import pickle
@@ -31,10 +33,14 @@ MAX_ARTICLE_LEN = 100000
 
 
 def _detect_encoding(head, default):
+    # BOM-less codecs: tell() on the BOM-aware ones replays a Python decoder, making indexing very slow;
+    # the BOM is decoded as U+FEFF and skipped by read_header
     if head.startswith(codecs.BOM_UTF8):
-        return 'utf-8-sig'
-    if head.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        return 'utf-16'
+        return 'utf-8'
+    if head.startswith(codecs.BOM_UTF16_LE):
+        return 'utf-16-le'
+    if head.startswith(codecs.BOM_UTF16_BE):
+        return 'utf-16-be'
     if len(head) >= 2 and head[1] == 0:
         return 'utf-16-le'
     if len(head) >= 2 and head[0] == 0:
@@ -44,22 +50,109 @@ def _detect_encoding(head, default):
     return default
 
 
+GZIP_FEXTRA, GZIP_FNAME, GZIP_FCOMMENT, GZIP_FHCRC = 4, 8, 16, 2
+
+
+class DictzipFile(io.RawIOBase):
+    """Random-access reader for dictzip: gzip whose 'RA' extra field lists
+    independently inflatable chunks, so a seek decompresses one chunk only."""
+
+    def __init__(self, filename):
+        self._file = open(filename, 'rb')
+        try:
+            self._read_header()
+        except Exception:
+            self._file.close()
+            raise
+        self._pos = 0
+        self._cached = (None, b'')
+
+    def _read_header(self):
+        f = self._file
+        header = f.read(10)
+        if header[:2] != b'\x1f\x8b' or not header[3] & GZIP_FEXTRA:
+            raise ValueError('not a dictzip file')
+        flags = header[3]
+        extra = f.read(struct.unpack('<H', f.read(2))[0])
+        sizes = None
+        while len(extra) >= 4:
+            length = struct.unpack('<H', extra[2:4])[0]
+            if extra[:2] == b'RA':
+                _version, self._chunk_len, count = struct.unpack('<HHH', extra[4:10])
+                sizes = struct.unpack('<%dH' % count, extra[10:10 + 2 * count])
+            extra = extra[4 + length:]
+        if sizes is None:
+            raise ValueError('not a dictzip file')
+        for flag in (GZIP_FNAME, GZIP_FCOMMENT):
+            if flags & flag:
+                while f.read(1) not in (b'\0', b''):
+                    pass
+        if flags & GZIP_FHCRC:
+            f.read(2)
+        self._offsets = [f.tell()]
+        for size in sizes:
+            self._offsets.append(self._offsets[-1] + size)
+        f.seek(-4, 2)
+        self._size = struct.unpack('<I', f.read(4))[0]
+
+    def _chunk(self, index):
+        if self._cached[0] != index:
+            self._file.seek(self._offsets[index])
+            data = self._file.read(self._offsets[index + 1] - self._offsets[index])
+            self._cached = (index, zlib.decompressobj(-zlib.MAX_WBITS).decompress(data))
+        return self._cached[1]
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self._pos
+
+    def seek(self, offset, whence=0):
+        base = {0: 0, 1: self._pos, 2: self._size}[whence]
+        self._pos = max(0, base + offset)
+        return self._pos
+
+    def readinto(self, buffer):
+        if self._pos >= self._size:
+            return 0
+        index, skip = divmod(self._pos, self._chunk_len)
+        data = self._chunk(index)[skip:skip + len(buffer)]
+        buffer[:len(data)] = data
+        self._pos += len(data)
+        return len(data)
+
+    def close(self):
+        self._file.close()
+        super().close()
+
+
+def _open_binary(filename):
+    if not filename.endswith('.dz'):
+        return open(filename, 'rb')
+    try:
+        return io.BufferedReader(DictzipFile(filename))
+    except ValueError:
+        with gzip.open(filename, 'rb') as f:
+            return io.BytesIO(f.read())
+
+
 class DSLRawReader(object):
     def __init__(self, filename, encoding='utf-16',
                  article_header='<meta charset="utf-8">'):
         self._filename = filename
         self._article_header = [article_header]
 
-        if filename.endswith('.dz'):
-            with gzip.open(filename, 'rb') as f:
-                data = f.read()
-            self._file = io.StringIO(data.decode(_detect_encoding(data[:4], encoding)),
-                                     newline=None)
-        else:
-            with open(filename, 'rb') as f:
-                encoding = _detect_encoding(f.read(4), encoding)
-            self._file = open(filename, 'r', encoding=encoding)
-        self._file.seek(0)
+        # Positions are byte offsets tracked here: TextIOWrapper.tell() replays the decoder
+        # on every call, which made indexing large dictionaries take minutes.
+        binary = _open_binary(filename)
+        self._encoding = _detect_encoding(binary.read(4), encoding)
+        binary.seek(0)
+        self._file = io.TextIOWrapper(binary, encoding=self._encoding, newline='')
+        self._pos = 0
 
     def __repr__(self):
         return '%s(%s)' % (self.__class__, self._filename)
@@ -69,10 +162,16 @@ class DSLRawReader(object):
         return self._filename
 
     def tell(self):
-        return self._file.tell()
+        return self._pos
 
     def seek(self, offset, from_what=0):
-        return self._file.seek(offset, from_what)
+        self._pos = self._file.seek(offset, from_what)
+        return self._pos
+
+    def _readline(self):
+        line = self._file.readline()
+        self._pos += len(line.encode(self._encoding))
+        return line
 
     def __len__(self):
         pos = self.tell()
@@ -83,8 +182,8 @@ class DSLRawReader(object):
 
     def read_header(self):
         while True:
-            pos = self._file.tell()
-            line = self._file.readline()
+            pos = self.tell()
+            line = self._readline().lstrip('\ufeff')
             if line == '':
                 # unexpected EOF
                 break
@@ -93,26 +192,26 @@ class DSLRawReader(object):
             elif len(line.strip()) == 0:
                 continue # empty line delimiter
             else:
-                self._file.seek(pos)
+                self.seek(pos)
                 break
 
     def _skip_until_article_or_eof(self):
-        initial_pos = self._file.tell()
+        initial_pos = self.tell()
         while True:
-            saved_pos = self._file.tell()
-            line = self._file.readline()
+            saved_pos = self.tell()
+            line = self._readline()
             if line == '': # eof
                 break
             if line[0] in ' \t': # article body
-                self._file.seek(saved_pos)
+                self.seek(saved_pos)
                 break
-        return initial_pos != self._file.tell()
+        return initial_pos != self.tell()
 
     def _read_article_lines(self, convert=True):
         lines = []
         while True:
-            saved_pos = self._file.tell()
-            line = self._file.readline()
+            saved_pos = self.tell()
+            line = self._readline()
             if line == '': # eof
                 break
             elif line[0] in ' \t': # article body
@@ -121,20 +220,20 @@ class DSLRawReader(object):
                 lines.append(line)
             else:
                 # we've reached next word title, probably
-                self._file.seek(saved_pos)
+                self.seek(saved_pos)
                 break
         return lines
 
     def get_next_word(self, convert=True):
-        word = self._file.readline()
+        word = self._readline()
         if word == '': # eof
             return None, None
 
-        saved_pos = self._file.tell()
+        saved_pos = self.tell()
         skipped_anything = self._skip_until_article_or_eof()
         article = self._read_article_lines(convert)
         if skipped_anything:
-            self._file.seek(saved_pos)
+            self.seek(saved_pos)
 
         # Be cautious that words may contain multiple titles, e.g.:
         # En-En_American_Heritage_Dictionary.dsl:
